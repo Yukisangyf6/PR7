@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-  <title>AR: MindAR × A‑Frame (камера видна, без чёрного фона)</title>
+  <title>AR: MindAR × A‑Frame — видео камеры видно</title>
 
   <!-- Библиотеки -->
   <script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
@@ -11,20 +11,33 @@
 
   <style>
     html, body { margin:0; padding:0; height:100%; overflow:hidden; background:#000; }
-    /* Полноэкранная сцена поверх видео MindAR */
-    a-scene { position:fixed; inset:0; width:100vw; height:100vh; z-index:1; }
-    /* Прозрачный канвас A‑Frame, чтобы просвечивалось видео */
-    canvas, .a-canvas { background: transparent !important; }
-    /* Видеослой MindAR на заднем плане, видимый */
-    #mindar-container { position:fixed !important; inset:0 !important; z-index:0 !important; }
-    #mindar-container video { opacity:1 !important; object-fit:cover; width:100% !important; height:100% !important; }
 
-    /* Простенький HUD */
+    /* Видеослой MindAR на заднем плане — РАСТЯГИВАЕМ и ДЕЛАЕМ ВИДИМЫМ */
+    #mindar-container {
+      position: fixed !important;
+      inset: 0 !important;
+      z-index: 0 !important;
+      background: #000 !important;
+    }
+    #mindar-container video {
+      position: absolute !important;
+      inset: 0 !important;
+      width: 100% !important;
+      height: 100% !important;
+      object-fit: cover !important;
+      opacity: 1 !important; /* не прятать видео */
+    }
+
+    /* Сцена A‑Frame поверх видео. Канвас — ПРОЗРАЧНЫЙ */
+    a-scene { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 1; }
+    canvas, .a-canvas { background: transparent !important; } /* главная строка против чёрного фона */
+
+    /* Небольшой HUD и кнопки */
     .hud {
-      position:fixed; left:0; right:0; top:0; z-index:10; pointer-events:none;
+      position: fixed; left:0; right:0; top:0; z-index: 10; pointer-events: none;
       display:flex; gap:8px; align-items:center; padding:8px 12px;
       color:#fff; font:14px/1.3 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
-      background:linear-gradient(#000a,#0000);
+      background: linear-gradient(#000a, #0000);
     }
     .badge { pointer-events:auto; background:#0a84ff; padding:2px 6px; border-radius:6px; font-weight:600; }
     .panel { position:fixed; right:10px; bottom:70px; display:flex; flex-direction:column; gap:8px; z-index:10; }
@@ -38,7 +51,7 @@
     }
   </style>
 
-  <!-- Компоненты (жесты, манипуляции, клик‑фидбек, мышь) -->
+  <!-- Компоненты: жесты (тач), манипуляции, мышь (ПК), простой клик‑фидбек -->
   <script>
   (function(){
     // Детектор мультитач‑жестов
@@ -83,7 +96,7 @@
       }
     });
 
-    // Манипуляции по жестам (тач)
+    // Манипуляции по тачу
     AFRAME.registerComponent('manipulate-on-gesture',{
       schema:{ moveFactor:{default:0.002}, rotateFactor:{default:1.0}, minScale:{default:0.05}, maxScale:{default:3.0} },
       init:function(){
@@ -118,18 +131,6 @@
       }
     });
 
-    // Фидбек по клику (подсветка + короткий бип)
-    AFRAME.registerComponent('tap-feedback',{
-      init:function(){
-        this.highlight=false; this.beep=null; this.mats=[];
-        this.el.addEventListener('model-loaded',()=>{ this.el.object3D.traverse(o=>{ if(o.isMesh && o.material) this.mats.push(o.material); }); });
-        const make=()=>{ const ctx=new (window.AudioContext||window.webkitAudioContext)(); return (f=880,d=0.08)=>{ const o=ctx.createOscillator(),g=ctx.createGain(); o.type='sine'; o.frequency.value=f; g.gain.setValueAtTime(0.0001,ctx.currentTime); g.gain.exponentialRampToValueAtTime(0.15,ctx.currentTime+0.01); g.gain.exponentialRampToValueAtTime(0.0001,ctx.currentTime+d); o.connect(g).connect(ctx.destination); o.start(); o.stop(ctx.currentTime+d+0.02); }; };
-        const ensure=()=>{ if(!this.beep) this.beep=make(); };
-        const toggle=()=>{ this.highlight=!this.highlight; this.mats.forEach(m=>{ if(!m.emissive) return; if(this.highlight){ m.emissive.set('#22ccff'); m.emissiveIntensity=0.7; } else { m.emissive.set('#000'); m.emissiveIntensity=0.0; } }); };
-        this.el.addEventListener('click',()=>{ ensure(); toggle(); this.beep(880,0.06); });
-      }
-    });
-
     // Управление мышью на ПК
     AFRAME.registerComponent('mouse-manipulator',{
       schema:{ rotateSpeed:{default:0.4}, zoomSpeed:{default:1.05}, moveFactor:{default:0.002}, minScale:{default:0.002}, maxScale:{default:5.0} },
@@ -148,6 +149,14 @@
       },
       remove:function(){ const s=this.el.sceneEl, c=s&&s.canvas; if(!c) return; c.removeEventListener('mousedown',this.onDown); window.removeEventListener('mousemove',this.onMove); window.removeEventListener('mouseup',this.onUp); c.removeEventListener('wheel',this.onWheel); }
     });
+
+    // Простенький клик‑фидбек (опционально)
+    AFRAME.registerComponent('tap-feedback',{
+      init:function(){
+        this.mats=[]; this.el.addEventListener('model-loaded',()=>{ this.el.object3D.traverse(o=>{ if(o.isMesh && o.material) this.mats.push(o.material); }); });
+        this.el.addEventListener('click',()=>{ this.mats.forEach(m=>{ if(m.emissive){ m.emissive.set('#22ccff'); m.emissiveIntensity=0.7; setTimeout(()=>{ m.emissive.set('#000'); m.emissiveIntensity=0.0; },120); } }); });
+      }
+    });
   })();
   </script>
 </head>
@@ -157,15 +166,14 @@
     <span class="badge">AR</span>
     <span>Наведите камеру на маркер · ПК: ЛКМ — вращение · колесо — зум · ПКМ/СКМ — сдвиг</span>
   </div>
-  <div id="toast" class="toast">Маркер распознан</div>
-
   <div class="panel">
-    <button class="btn" id="btnReset">Сброс</button>
     <button class="btn" id="btnStart">Запустить/возобновить AR</button>
     <button class="btn" id="btnStop">Пауза</button>
+    <button class="btn" id="btnReset">Сброс</button>
   </div>
+  <div id="toast" class="toast">Маркер распознан</div>
 
-  <!-- Сцена: alpha=true, без background-компонента, чтобы видео было видно -->
+  <!-- ВАЖНО: у рендера alpha:true, background НЕ задаём -->
   <a-scene
     mindar-image="imageTargetSrc: https://cdn.jsdelivr.net/gh/hiukim/mind-ar-js@1.2.5/examples/image-tracking/assets/card-example/card.mind; autoStart: true"
     renderer="colorManagement: true; physicallyCorrectLights: true; antialias: true; alpha: true"
@@ -191,8 +199,7 @@
         scale="0.006 0.006 0.006"
         manipulate-on-gesture
         mouse-manipulator
-        tap-feedback>
-      </a-gltf-model>
+        tap-feedback></a-gltf-model>
 
       <a-entity light="type: ambient; intensity: 0.6"></a-entity>
       <a-entity light="type: directional; intensity: 0.9" position="0.5 1 0.5"></a-entity>
@@ -204,6 +211,12 @@
       const sceneEl = document.querySelector('a-scene');
       const mindarSys = () => sceneEl.systems['mindar-image-system'];
 
+      document.getElementById('btnStart').addEventListener('click', async () => {
+        try { await mindarSys().start(); } catch(e){ alert('Не удалось запустить AR: ' + (e?.message||e)); }
+      });
+      document.getElementById('btnStop').addEventListener('click', async () => {
+        try { await mindarSys().stop(); } catch(e){ console.warn(e); }
+      });
       document.getElementById('btnReset').addEventListener('click', () => {
         const m=document.getElementById('modelEntity');
         m.object3D.position.set(0,0,0.08);
@@ -211,23 +224,16 @@
         m.object3D.scale.set(0.006,0.006,0.006);
       });
 
-      document.getElementById('btnStart').addEventListener('click', async () => {
-        try { await mindarSys().start(); } catch(e){ alert('Не удалось запустить AR: ' + (e?.message||e)); }
-      });
-      document.getElementById('btnStop').addEventListener('click', async () => {
-        try { await mindarSys().stop(); } catch(e){ console.warn(e); }
-      });
-
       sceneEl.addEventListener("arReady", () => { console.log("AR готов"); });
       sceneEl.addEventListener("arError", (e) => {
         console.error("AR error", e);
-        alert("Ошибка запуска камеры. Проверьте HTTPS и разрешения на использование камеры.");
+        alert("Ошибка запуска камеры. Откройте по HTTPS или на http://localhost и дайте доступ к камере.");
       });
 
       const anchor=document.getElementById('markerRoot');
       if(anchor){
         anchor.addEventListener('targetFound', ()=>{
-          const t=document.getElementById('toast'); if(t){ t.style.display='block'; setTimeout(()=>t.style.display='none',1200); }
+          const t=document.getElementById('toast'); if(t){ t.style.display='block'; setTimeout(()=>t.style.display='none',1000); }
         });
       }
     })();
