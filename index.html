@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Практикум №7: AR Web‑приложение на A‑Frame × MindAR (чёрный фон + мышь)</title>
+
+  <!-- Библиотеки -->
+  <script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-aframe.prod.js"></script>
+
+  <style>
+    html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hidden; }
+    /* Полноэкранная сцена */
+    a-scene { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+    /* Чёрный фон канваса (видео скрываем отдельно ниже) */
+    canvas, .a-canvas { background: #000 !important; }
+
+    /* Скрыть видеопоток MindAR, но не ломать трекинг (оставляем в DOM, просто прозрачный) */
+    #mindar-container video { opacity: 0 !important; }
+    #mindar-container { position: fixed !important; inset: 0 !important; z-index: 0 !important; background: #000 !important; }
+
+    /* HUD / UI */
+    .hud {
+      position: fixed; left: 0; right: 0; top: 0; padding: 8px 12px;
+      display: flex; justify-content: space-between; align-items: center;
+      color: #fff; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; font-size: 14px;
+      pointer-events: none; z-index: 10; background: linear-gradient(#000a, #0000);
+    }
+    .badge { background:#0a84ff; padding:2px 6px; border-radius:6px; font-weight:600; }
+    .hint {
+      position: fixed; left: 50%; transform: translateX(-50%);
+      bottom: 10px; color:#fff; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: #0008; padding: 8px 10px; border-radius: 10px; z-index:10;
+    }
+    .toast {
+      position: fixed; left: 50%; transform: translateX(-50%);
+      top: 56px; background:#11aa33; color:#fff; padding:8px 10px; border-radius:10px;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; display:none; z-index: 20;
+    }
+    .panel {
+      position: fixed; right: 10px; bottom: 70px; display:flex; flex-direction:column; gap:8px; z-index: 10;
+    }
+    .btn {
+      pointer-events: auto; user-select: none; border: 1px solid #fff6;
+      background:#0009; color:#fff; padding:10px 12px; border-radius: 10px; font-size: 13px;
+    }
+  </style>
+
+  <!-- Компоненты: жесты (тач), манипуляции, клик‑фидбек, управление мышью (ПК) -->
+  <script>
+  (function(){
+    // Детектор мультитач‑жестов
+    AFRAME.registerComponent('gesture-detector', {
+      schema: { element: {default: ''} },
+      init: function () {
+        this.targetEl = this.data.element ? document.querySelector(this.data.element) : this.el;
+        this.internalState = { startDistance: 0, startAngle: 0, isTwoFingers: false, lastCenter: null };
+        this.onTouchStart = this.onTouchStart.bind(this);
+        this.onTouchMove  = this.onTouchMove.bind(this);
+        this.onTouchEnd   = this.onTouchEnd.bind(this);
+        this.targetEl.addEventListener('touchstart', this.onTouchStart, {passive:false});
+        this.targetEl.addEventListener('touchmove',  this.onTouchMove,  {passive:false});
+        this.targetEl.addEventListener('touchend',   this.onTouchEnd,   {passive:false});
+        this.targetEl.addEventListener('touchcancel',this.onTouchEnd,   {passive:false});
+      },
+      remove: function(){
+        this.targetEl.removeEventListener('touchstart', this.onTouchStart);
+        this.targetEl.removeEventListener('touchmove',  this.onTouchMove);
+        this.targetEl.removeEventListener('touchend',   this.onTouchEnd);
+        this.targetEl.removeEventListener('touchcancel',this.onTouchEnd);
+      },
+      getDistance: function(t1, t2){ return Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY); },
+      getAngle: function(t1, t2){ return Math.atan2(t2.clientY - t1.clientY, t2.clientX - t1.clientX); },
+      getCenter: function(t){ return {x: (t[0].clientX + t[1].clientX)/2, y: (t[0].clientY + t[1].clientY)/2}; },
+      onTouchStart: function (e) {
+        if (e.touches.length === 1) {
+          this.internalState.isTwoFingers = false;
+          this.el.emit('onefingerstart', {x: e.touches[0].clientX, y: e.touches[0].clientY});
+        } else if (e.touches.length === 2) {
+          this.internalState.isTwoFingers = true;
+          this.internalState.startDistance = this.getDistance(e.touches[0], e.touches[1]);
+          this.internalState.startAngle = this.getAngle(e.touches[0], e.touches[1]);
+          this.internalState.lastCenter = this.getCenter(e.touches);
+          this.el.emit('twofingerstart', {});
+        }
+      },
+      onTouchMove: function (e) {
+        if (e.touches.length === 1 && !this.internalState.isTwoFingers) {
+          this.el.emit('onefingermove', {x: e.touches[0].clientX, y: e.touches[0].clientY, dx: e.movementX || 0, dy: e.movementY || 0});
+        } else if (e.touches.length === 2) {
+          const newDist = this.getDistance(e.touches[0], e.touches[1]);
+          const newAngle = this.getAngle(e.touches[0], e.touches[1]);
+          const center = this.getCenter(e.touches);
+          const scale = newDist / this.internalState.startDistance;
+          const rotation = newAngle - this.internalState.startAngle;
+          const move = {dx: center.x - this.internalState.lastCenter.x, dy: center.y - this.internalState.lastCenter.y};
+          this.internalState.lastCenter = center;
+          this.el.emit('twofingermove', {scale, rotation, move});
+          e.preventDefault();
+        }
+      },
+      onTouchEnd: function () { this.el.emit('gestureend', {}); this.internalState.isTwoFingers = false; }
+    });
+
+    // Манипуляции по тачу (перемещение/масштаб/поворот)
+    AFRAME.registerComponent('manipulate-on-gesture', {
+      schema: { moveFactor:{default:0.002}, rotateFactor:{default:1.0}, minScale:{default:0.05}, maxScale:{default:3.0} },
+      init: function () {
+        this.startPos = new THREE.Vector3(); this.startRot = new THREE.Euler(); this.startScale = new THREE.Vector3(1,1,1);
+        this.tmpEuler = new THREE.Euler(); this.dragging = false;
+        this.onOneStart = () => { this.dragging = true; this.startPos.copy(this.el.object3D.position); };
+        this.onOneMove  = (e) => {
+          if (!this.dragging) return;
+          this.el.object3D.position.x += (e.detail.dx||0)*this.data.moveFactor;
+          this.el.object3D.position.y -= (e.detail.dy||0)*this.data.moveFactor;
+        };
+        this.onTwoStart = () => { this.startScale.copy(this.el.object3D.scale); this.startRot.copy(this.el.object3D.rotation); };
+        this.onTwoMove  = (e) => {
+          const s = THREE.MathUtils.clamp(e.detail.scale, this.data.minScale/this.startScale.x, this.data.maxScale/this.startScale.x);
+          this.el.object3D.scale.set(this.startScale.x*s, this.startScale.y*s, this.startScale.z*s);
+          const deg = THREE.MathUtils.radToDeg(e.detail.rotation)*this.data.rotateFactor;
+          this.tmpEuler.copy(this.startRot); this.tmpEuler.y += THREE.MathUtils.degToRad(deg); this.el.object3D.rotation.copy(this.tmpEuler);
+          this.el.object3D.position.x += (e.detail.move?.dx||0)*this.data.moveFactor*0.5;
+          this.el.object3D.position.y -= (e.detail.move?.dy||0)*this.data.moveFactor*0.5;
+        };
+        this.onEnd = () => { this.dragging = false; };
+        const s = this.el.sceneEl;
+        s.addEventListener('onefingerstart', this.onOneStart);
+        s.addEventListener('onefingermove',  this.onOneMove);
+        s.addEventListener('twofingerstart', this.onTwoStart);
+        s.addEventListener('twofingermove',  this.onTwoMove);
+        s.addEventListener('gestureend',     this.onEnd);
+      },
+      remove: function(){
+        const s = this.el.sceneEl;
+        s.removeEventListener('onefingerstart', this.onOneStart);
+        s.removeEventListener('onefingermove',  this.onOneMove);
+        s.removeEventListener('twofingerstart', this.onTwoStart);
+        s.removeEventListener('twofingermove',  this.onTwoMove);
+        s.removeEventListener('gestureend',     this.onEnd);
+      }
+    });
+
+    // Подсветка + звуковой сигнал по клику
+    AFRAME.registerComponent('tap-feedback', {
+      init: function(){
+        this.highlighted = false; this.beep = null; this.materials = [];
+        this.el.addEventListener('model-loaded', () => {
+          this.el.object3D.traverse((o)=>{ if (o.isMesh && o.material) this.materials.push(o.material); });
+        });
+        const makeBeep = () => {
+          const ctx = new (window.AudioContext || window.webkitAudioContext)();
+          return (freq=880, dur=0.08) => {
+            const osc = ctx.createOscillator(), gain = ctx.createGain();
+            osc.type = 'sine'; osc.frequency.value = freq;
+            gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.15, ctx.currentTime + 0.01);
+            gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur);
+            osc.connect(gain).connect(ctx.destination); osc.start(); osc.stop(ctx.currentTime + dur + 0.02);
+          };
+        };
+        const ensureBeep = () => { if (!this.beep) this.beep = makeBeep(); };
+        const toggle = () => {
+          this.highlighted = !this.highlighted;
+          this.materials.forEach(m=>{
+            if (!m.emissive) return;
+            if (this.highlighted) { m.emissive.set('#22ccff'); m.emissiveIntensity = 0.7; }
+            else { m.emissive.set('#000'); m.emissiveIntensity = 0.0; }
+          });
+        };
+        this.el.addEventListener('click', () => { ensureBeep(); toggle(); this.beep(880, 0.06); });
+        this.el.addEventListener('targetFound', () => {
+          ensureBeep(); this.beep(660, 0.05); this.beep(990, 0.05);
+          const toast = document.getElementById('toast'); if (toast){ toast.style.display='block'; setTimeout(()=>toast.style.display='none', 1200); }
+        });
+      }
+    });
+
+    // Управление мышью на ПК: ЛКМ-вращение, колесо‑зум, ПКМ/СКМ‑пан
+    AFRAME.registerComponent('mouse-manipulator', {
+      schema: {
+        rotateSpeed: {default: 0.4},  // град/пиксель
+        zoomSpeed:   {default: 1.05}, // множитель масштаба за тик колеса
+        moveFactor:  {default: 0.002},
+        minScale:    {default: 0.002},
+        maxScale:    {default: 5.0}
+      },
+      init: function () {
+        this.isDragging = false; this.mode = 'rotate'; this.last = {x:0,y:0};
+        this.pitchClamp = { min: THREE.MathUtils.degToRad(-80), max: THREE.MathUtils.degToRad(80) };
+
+        this.onMouseDown = (e) => {
+          if (e.button === 0) this.mode = 'rotate';
+          else if (e.button === 1 || e.button === 2) this.mode = 'pan';
+          else return;
+          this.isDragging = true; this.last.x = e.clientX; this.last.y = e.clientY; e.preventDefault();
+        };
+        this.onMouseMove = (e) => {
+          if (!this.isDragging) return;
+          const dx = e.clientX - this.last.x, dy = e.clientY - this.last.y;
+          this.last.x = e.clientX; this.last.y = e.clientY;
+          if (this.mode === 'rotate') {
+            const r = this.el.object3D.rotation;
+            r.y -= THREE.MathUtils.degToRad(dx * this.data.rotateSpeed);
+            r.x -= THREE.MathUtils.degToRad(dy * this.data.rotateSpeed);
+            r.x = THREE.MathUtils.clamp(r.x, this.pitchClamp.min, this.pitchClamp.max);
+          } else {
+            this.el.object3D.position.x += dx * this.data.moveFactor;
+            this.el.object3D.position.y -= dy * this.data.moveFactor;
+          }
+        };
+        this.onMouseUp = () => { this.isDragging = false; };
+        this.onWheel = (e) => {
+          e.preventDefault();
+          const mult = (e.deltaY < 0) ? this.data.zoomSpeed : (1/this.data.zoomSpeed);
+          const cur = this.el.object3D.scale.x;
+          const next = THREE.MathUtils.clamp(cur * mult, this.data.minScale, this.data.maxScale);
+          this.el.object3D.scale.set(next, next, next);
+        };
+
+        const scene = this.el.sceneEl;
+        const add = () => {
+          const canvas = scene.canvas; if (!canvas) return;
+          canvas.addEventListener('mousedown', this.onMouseDown);
+          window.addEventListener('mousemove', this.onMouseMove);
+          window.addEventListener('mouseup', this.onMouseUp);
+          canvas.addEventListener('wheel', this.onWheel, {passive:false});
+          canvas.addEventListener('contextmenu', (e)=>e.preventDefault());
+        };
+        scene.hasLoaded ? add() : scene.addEventListener('loaded', add);
+      },
+      remove: function(){
+        const scene = this.el.sceneEl, canvas = scene && scene.canvas;
+        if (!canvas) return;
+        canvas.removeEventListener('mousedown', this.onMouseDown);
+        window.removeEventListener('mousemove', this.onMouseMove);
+        window.removeEventListener('mouseup', this.onMouseUp);
+        canvas.removeEventListener('wheel', this.onWheel);
+      }
+    });
+  })();
+  </script>
+</head>
+
+<body>
+  <!-- HUD -->
+  <div class="hud">
+    <div><span class="badge">AR</span> Маркер распознаётся, но видео скрыто (чёрный фон)</div>
+    <div>ПК: ЛКМ — вращение · колесо — зум · ПКМ/СКМ — сдвиг</div>
+  </div>
+  <div id="toast" class="toast">Маркер распознан</div>
+  <div class="hint">Подсказка: модель появляется при распознавании маркера камерой. На мобильных — жесты работают.</div>
+
+  <div class="panel">
+    <button class="btn" id="btnReset">Сброс</button>
+    <button class="btn" id="btnStart">Запустить/возобновить AR</button>
+    <button class="btn" id="btnStop">Пауза</button>
+  </div>
+
+  <!-- Сцена A‑Frame + MindAR -->
+  <a-scene
+    mindar-image="imageTargetSrc: https://cdn.jsdelivr.net/gh/hiukim/mind-ar-js@1.2.5/examples/image-tracking/assets/card-example/card.mind; autoStart: true"
+    background="color: #000000"
+    renderer="colorManagement: true; physicallyCorrectLights: true; antialias: true; alpha: false"
+    vr-mode-ui="enabled: false"
+    device-orientation-permission-ui="enabled: true"
+    embedded
+    gesture-detector>
+    <a-assets timeout="30000">
+      <!-- Маркер (превью не выводим, можно подключить при необходимости) -->
+      <img id="card" crossorigin="anonymous"
+           src="https://cdn.jsdelivr.net/gh/hiukim/mind-ar-js@1.2.5/examples/image-tracking/assets/card-example/card.png">
+      <!-- Пример модели -->
+      <a-asset-item id="model"
+        src="https://cdn.jsdelivr.net/gh/hiukim/mind-ar-js@1.2.5/examples/image-tracking/assets/card-example/softmind/scene.gltf"
+        crossorigin="anonymous"></a-asset-item>
+    </a-assets>
+
+    <!-- Камера MindAR -->
+    <a-camera position="0 0 0" look-controls="enabled: false" cursor="rayOrigin: mouse; fuse: false"></a-camera>
+
+    <!-- Узел, привязанный к маркеру -->
+    <a-entity mindar-image-target="targetIndex: 0" id="markerRoot">
+      <!-- 3D‑модель -->
+      <a-gltf-model id="modelEntity"
+        src="#model"
+        position="0 0 0.08"
+        rotation="0 0 0"
+        scale="0.006 0.006 0.006"
+        manipulate-on-gesture
+        mouse-manipulator
+        tap-feedback>
+      </a-gltf-model>
+
+      <!-- Освещение -->
+      <a-entity light="type: ambient; intensity: 0.6"></a-entity>
+      <a-entity light="type: directional; intensity: 0.9" position="0.5 1 0.5"></a-entity>
+    </a-entity>
+  </a-scene>
+
+  <!-- Кнопки управления MindAR -->
+  <script>
+    (function(){
+      const sceneEl = document.querySelector('a-scene');
+      const mindarSys = () => sceneEl.systems['mindar-image-system'];
+
+      document.getElementById('btnReset').addEventListener('click', () => {
+        const model = document.getElementById('modelEntity');
+        model.object3D.position.set(0, 0, 0.08);
+        model.object3D.rotation.set(0, 0, 0);
+        model.object3D.scale.set(0.006, 0.006, 0.006);
+      });
+
+      document.getElementById('btnStart').addEventListener('click', async () => {
+        try { await mindarSys().start(); } catch(e){ alert('Не удалось запустить AR: ' + e); }
+      });
+
+      document.getElementById('btnStop').addEventListener('click', async () => {
+        try { await mindarSys().stop(); } catch(e){ console.warn(e); }
+      });
+
+      sceneEl.addEventListener("arReady", () => { console.log("AR готов"); });
+      sceneEl.addEventListener("arError", (e) => {
+        console.error("AR error", e);
+        alert('Ошибка запуска камеры. Проверьте HTTPS и разрешения на использование камеры.');
+      });
+
+      // Показ тоста при распознавании
+      const anchor = document.getElementById('markerRoot');
+      if (anchor) {
+        anchor.addEventListener('targetFound', () => {
+          const toast = document.getElementById('toast');
+          if (toast){ toast.style.display='block'; setTimeout(()=>toast.style.display='none', 1200); }
+        });
+      }
+    })();
+  </script>
+</body>
+</html>
